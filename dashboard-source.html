@@ -262,6 +262,27 @@ body{background:linear-gradient(160deg,var(--bg) 0%,var(--bg) 55%, rgba(247,148,
   <div id="coBody"><div class="empty">Waiting for tracker data…</div></div>
 </div>
 
+<div class="panel" id="dayPanel" hidden>
+  <h2 id="dayTitle">Day-wise status</h2>
+  <div class="controls" id="dayForm">
+    <input type="date" id="dayDate">
+    <select id="dayStatus"><option>On Track</option><option>Partial Progress</option><option>Delayed</option><option>Critical Issue</option><option>No Work Today</option></select>
+    <input type="text" id="dayRemark" placeholder="Daily remarks — what happened today…" style="flex:1;min-width:220px">
+    <button class="btn" id="daySave">Save day status</button>
+  </div>
+  <div class="tblwrap">
+    <table style="min-width:680px">
+      <thead><tr><th>Date</th><th>Status</th><th>Daily remarks</th></tr></thead>
+      <tbody id="dayHist"><tr><td colspan="3" class="empty">No day-wise entries yet.</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="panel sumOnly" id="daySum">
+  <h2>Day-wise status — all entities (latest entry)</h2>
+  <div class="cocards" id="daySumBody"><div class="empty">No day-wise entries yet.</div></div>
+</div>
+
 <div class="panel sumOnly" style="gap:6px">
   <h2 id="headline" style="font-size:20px">Loading summary…</h2>
   <p class="note" id="headsub">EAPL centralized MRP — required master data readiness across ENEPL, EPTPL, EGTPL and EAPL (LAB).</p>
@@ -575,6 +596,8 @@ body{background:linear-gradient(160deg,var(--bg) 0%,var(--bg) 55%, rgba(247,148,
     VIEW=b.getAttribute("data-v");
     [].slice.call($("tabs").children).forEach(function(x){ x.classList.toggle("on",x===b) });
     $("coView").hidden = (VIEW==="summary");
+    $("dayPanel").hidden = (VIEW==="summary");
+    try{ renderDay() }catch(edy){}
     $("mailPanel").hidden = (VIEW==="summary") || !canWrite; // mails & downloads: admin only
     try{ $("mailPanel").classList.toggle("locked", !window.__mailUnlocked) }catch(elk){}
     [].slice.call(document.querySelectorAll(".sumOnly")).forEach(function(p){ p.hidden = (VIEW!=="summary") });
@@ -613,6 +636,53 @@ body{background:linear-gradient(160deg,var(--bg) 0%,var(--bg) 55%, rgba(247,148,
       db.doc("contacts/spoc").set(SPOC).catch(function(){});
     }
   });
+  // ----- day-wise status tracker (per entity, daily remarks) -----
+  var DAILY={};
+  function dkey(co,date){ return co.replace(/[^A-Za-z0-9]+/g,"-").replace(/^-|-$/g,"")+"_"+date }
+  function dayPill(s){
+    var cls = s==="On Track"?"dn" : (s==="Delayed"||s==="Critical Issue")?"ns" : "ip";
+    return '<span class="pill '+cls+'">'+esc(s||"—")+'</span>';
+  }
+  function renderDay(){
+    if(!document.getElementById("dayPanel")) return;
+    // company tab: history table for this entity
+    if(VIEW!=="summary"){
+      $("dayTitle").textContent="Day-wise status — "+VIEW+" (daily remarks)";
+      $("dayForm").style.display = canWrite ? "flex" : "none";
+      if(!$("dayDate").value) $("dayDate").value=today();
+      var rows=Object.keys(DAILY).map(function(k){return DAILY[k]})
+        .filter(function(d){return d.company===VIEW})
+        .sort(function(a,b){ return a.date<b.date?1:-1 });
+      $("dayHist").innerHTML = rows.length ? rows.map(function(d){
+        return "<tr><td style='white-space:nowrap'><b>"+esc(d.date)+"</b></td><td>"+dayPill(d.status)+"</td><td>"+esc(d.remarks||"—")+"</td></tr>";
+      }).join("") : '<tr><td colspan="3" class="empty">No day-wise entries yet for '+esc(VIEW)+'.</td></tr>';
+    }
+    // summary: latest entry per entity
+    var g="";
+    ["ENEPL","EPTPL","EGTPL","EAPL (LAB)"].forEach(function(co){
+      var rows=Object.keys(DAILY).map(function(k){return DAILY[k]})
+        .filter(function(d){return d.company===co})
+        .sort(function(a,b){ return a.date<b.date?1:-1 });
+      var d=rows[0];
+      g+='<div class="cocard"><div class="cohead"><b>'+esc(co)+'</b>'+(d?dayPill(d.status):'<span class="pill ip">No entry</span>')+'</div>'+
+        (d?('<div class="corow"><span class="d">'+esc(d.date)+'</span><span class="s">'+esc(d.remarks||"—")+'</span></div>'):'<div class="corow"><span class="s">No day-wise status yet.</span></div>')+'</div>';
+    });
+    $("daySumBody").innerHTML=g;
+  }
+  $("daySave").addEventListener("click",function(){
+    if(!db||!canWrite||VIEW==="summary") return;
+    var date=$("dayDate").value||today(), st=$("dayStatus").value, rm=$("dayRemark").value.trim();
+    var id=dkey(VIEW,date);
+    var rec={company:VIEW, date:date, status:st, remarks:rm, savedOn:today()};
+    db.doc("daily/"+id).set(rec).then(function(){
+      DAILY[id]=rec; renderDay(); $("dayRemark").value="";
+      flash("✓ Day status saved — "+VIEW+" "+date);
+    }).catch(function(){
+      db.doc("daily/"+id).update(rec).then(function(){ DAILY[id]=rec; renderDay(); flash("✓ Day status updated — "+VIEW+" "+date) })
+        .catch(function(){ flash("⚠ Could not save day status") });
+    });
+  });
+
   // password lock for the mail & SPOC section
   // only a SHA-256 hash is stored; the password itself is never in this page
   var LOCK_HASH="8c5511bdf367ccbd2d54bccb09558219644a9daa1bdf7db31ce5b7c968e4c59a";
@@ -938,6 +1008,14 @@ body{background:linear-gradient(160deg,var(--bg) 0%,var(--bg) 55%, rgba(247,148,
       loadItems();
       try{ var sp0=await db.doc("contacts/spoc").get(); if(sp0&&sp0.exists){ SPOC=(typeof sp0.data==="function")?sp0.data():sp0.data; renderSpoc(); render(); } }catch(e2){}
       db.collection("items").onSnapshot(applyItems, function(err){ $("liveState").textContent="items subscription error: "+((err&&err.code)||err) });
+      // day-wise status entries
+      function applyDaily(snap){
+        var d={}; snap.forEach(function(x){ d[x.id]=Object.assign({}, (typeof x.data==="function")?x.data():x.data) });
+        if(Object.keys(d).length||!Object.keys(DAILY).length) DAILY=d;
+        try{ renderDay() }catch(ed){}
+      }
+      try{ db.collection("daily").onSnapshot(applyDaily, function(){}); }
+      catch(edd){ try{ var ds2=await db.collection("daily").limit(1000).get(); applyDaily(ds2) }catch(ed2){} }
       function cloneSpoc(raw){ var o={}; Object.keys(raw||{}).forEach(function(k){ o[k]=Object.assign({}, raw[k]) }); return o }
       try{ db.doc("contacts/spoc").onSnapshot(function(d){ SPOC=cloneSpoc(d.exists?((typeof d.data==="function")?d.data():d.data):{}); renderSpoc(); render(); }, function(){}); }
       catch(es){ try{ var ds=await db.doc("contacts/spoc").get(); if(ds.exists) SPOC=cloneSpoc((typeof ds.data==="function")?ds.data():ds.data); renderSpoc(); render(); }catch(es2){} }
